@@ -39,8 +39,9 @@ SITES = [
     ("vraieforet.com", "713c41bd67324620a620e8bb6ee612b7"),
     ("simplekatorza.com", "0f653fa4e543488c97757842c7603797"),
     ("fournyl.com", "f37503946b204b62aff148564c878521"),
-    ("www.basic-map.com", "19479f103cc4453ba1f2fda60868255c"),
-    ("app.basic-map.com", "2146d06b00644b869773f29113a2412c"),
+    # Paused for now (instances stopped); re-add when basic-map is back:
+    # ("www.basic-map.com", "19479f103cc4453ba1f2fda60868255c"),
+    # ("app.basic-map.com", "2146d06b00644b869773f29113a2412c"),
 ]
 
 MONTH_FR = ["janv.", "févr.", "mars", "avr.", "mai", "juin", "juil.", "août", "sept.", "oct.", "nov.", "déc."]
