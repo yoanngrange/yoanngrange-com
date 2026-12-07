@@ -1,0 +1,86 @@
+name: Weekly stats report
+
+# One HTML email with Cloudflare Web Analytics visits + page views for every
+# site: last full week (Mon-Sun, Europe/Paris) vs the week before, and month
+# by month. Replaces the per-site weekly-traffic-recap workflows and the
+# claude.ai weekly routines.
+#
+# GitHub delays scheduled runs on this account by many hours (observed 10-18h
+# on top-of-the-hour crons), so instead of one cron at 06:00 there are several
+# off-minute ones from Monday 01:23 Paris onward. The first one to actually
+# run sends the email and leaves a marker (weekly/<ISO week>.sent on the
+# traffic-data branch); the later ones see it and stop.
+
+on:
+  schedule:
+    - cron: '23 0 * * 1' # Monday 01:23/02:23 Paris
+    - cron: '23 2 * * 1' # Monday 03:23/04:23 Paris
+    - cron: '41 3 * * 1' # Monday 04:41/05:41 Paris
+    - cron: '23 8 * * 1' # Monday late-morning fallback
+    - cron: '23 6 * * 2' # Tuesday fallback
+  workflow_dispatch:
+    inputs:
+      force:
+        description: 'Send even if this week was already sent'
+        required: false
+        type: boolean
+        default: false
+
+permissions:
+  contents: write
+
+concurrency:
+  group: traffic-data
+  cancel-in-progress: false
+
+jobs:
+  report:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Already sent this week?
+        id: check
+        run: |
+          key=$(python3 scripts/weekly_stats_report.py --week-key)
+          echo "key=$key" >> "$GITHUB_OUTPUT"
+          sent=false
+          if git ls-remote --exit-code --heads origin traffic-data >/dev/null; then
+            git fetch --depth=1 origin traffic-data
+            if git cat-file -e "FETCH_HEAD:weekly/$key.sent" 2>/dev/null; then sent=true; fi
+          fi
+          if [ "${{ github.event.inputs.force }}" = "true" ]; then sent=false; fi
+          echo "Week $key already sent: $sent"
+          echo "sent=$sent" >> "$GITHUB_OUTPUT"
+
+      - name: Send report
+        if: steps.check.outputs.sent == 'false'
+        env:
+          CF_API_TOKEN: ${{ secrets.CF_API_TOKEN }}
+          RESEND_API_KEY: ${{ secrets.RESEND_API_KEY }}
+          REPORT_EMAIL_TO: ${{ vars.REPORT_EMAIL_TO }}
+        run: |
+          if [ -z "$REPORT_EMAIL_TO" ]; then
+            echo "::error::Repository variable REPORT_EMAIL_TO is not set"
+            exit 1
+          fi
+          python3 scripts/weekly_stats_report.py
+
+      - name: Mark week as sent
+        if: steps.check.outputs.sent == 'false'
+        run: |
+          key='${{ steps.check.outputs.key }}'
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          if git ls-remote --exit-code --heads origin traffic-data >/dev/null; then
+            git fetch --depth=1 origin traffic-data
+            git switch -c traffic-data-local FETCH_HEAD
+          else
+            git switch --orphan traffic-data-local
+          fi
+          mkdir -p weekly
+          date -u +%Y-%m-%dT%H:%M:%SZ > "weekly/$key.sent"
+          git add "weekly/$key.sent"
+          git commit -m "Weekly stats report sent for $key"
+          git push origin HEAD:traffic-data
