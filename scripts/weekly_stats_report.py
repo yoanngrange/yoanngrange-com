@@ -91,10 +91,15 @@ SOURCE_CATEGORIES = [
     ("Assistants IA", ["chatgpt.com", "chat.openai.com", "openai.com", "perplexity.ai", "claude.ai",
                        "gemini.google.com", "copilot.microsoft.com", "mistral.ai", "chat.mistral.ai"]),
     ("Recherche", ["google.*", "bing.com", "duckduckgo.com", "qwant.com", "ecosia.org", "yahoo.*",
-                   "search.brave.com", "yandex.*", "baidu.com", "startpage.com", "lilo.org", "ecosia.com"]),
+                   "search.brave.com", "yandex.*", "baidu.com", "startpage.com", "lilo.org", "ecosia.com",
+                   # Android apps send their package name as the referrer
+                   "com.google.android.googlequicksearchbox", "com.qwant.liberty"]),
     ("Réseaux sociaux", ["facebook.com", "fb.com", "instagram.com", "linkedin.com", "lnkd.in", "t.co", "x.com",
                          "twitter.com", "reddit.com", "youtube.com", "pinterest.*", "tiktok.com", "bsky.app",
-                         "threads.net", "whatsapp.com", "messenger.com", "mastodon.social", "snapchat.com"]),
+                         "threads.net", "whatsapp.com", "messenger.com", "mastodon.social", "snapchat.com",
+                         "com.linkedin.android", "com.facebook.katana", "com.facebook.orca", "com.instagram.android",
+                         "com.twitter.android", "com.reddit.frontpage", "com.whatsapp", "com.pinterest",
+                         "com.zhiliaoapp.musically", "org.telegram.messenger", "com.google.android.youtube"]),
     ("Mes sites", [name.removeprefix("www.") for name, _ in SITES]
                   + ["basic-map.com", "fournyl.com", "vraieforet.com", "yoanngrange.com", "simplekatorza.com"]),
 ]
@@ -108,7 +113,10 @@ def _domain_match(host, pattern):
     if pattern.endswith(".*"):  # any TLD, e.g. google.fr, google.co.uk
         labels = host.split(".")
         base = pattern[:-2]
-        return any(labels[i] == base and i < len(labels) - 1 for i in range(len(labels)))
+        # base followed only by TLD-like labels (google.fr, google.co.uk), so that
+        # app package names such as com.google.android.gm don't match
+        return any(labels[i] == base and i < len(labels) - 1 and all(len(x) <= 3 for x in labels[i + 1:])
+                   for i in range(len(labels)))
     return host == pattern or host.endswith("." + pattern)
 
 
