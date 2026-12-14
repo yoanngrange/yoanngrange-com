@@ -25,6 +25,11 @@ on:
         required: false
         type: boolean
         default: false
+      dry_run:
+        description: 'Check the Cloudflare queries only: OK/error per site, no figures (no email, no marker)'
+        required: false
+        type: boolean
+        default: false
 
 permissions:
   contents: write
@@ -54,8 +59,14 @@ jobs:
           echo "Week $key already sent: $sent"
           echo "sent=$sent" >> "$GITHUB_OUTPUT"
 
+      - name: Dry run (no email)
+        if: github.event.inputs.dry_run == 'true'
+        env:
+          CF_API_TOKEN: ${{ secrets.CF_API_TOKEN }}
+        run: python3 scripts/weekly_stats_report.py --dry-run --check
+
       - name: Send report
-        if: steps.check.outputs.sent == 'false'
+        if: steps.check.outputs.sent == 'false' && github.event.inputs.dry_run != 'true'
         env:
           CF_API_TOKEN: ${{ secrets.CF_API_TOKEN }}
           RESEND_API_KEY: ${{ secrets.RESEND_API_KEY }}
@@ -68,7 +79,7 @@ jobs:
           python3 scripts/weekly_stats_report.py
 
       - name: Mark week as sent
-        if: steps.check.outputs.sent == 'false'
+        if: steps.check.outputs.sent == 'false' && github.event.inputs.dry_run != 'true'
         run: |
           key='${{ steps.check.outputs.key }}'
           git config user.name 'github-actions[bot]'

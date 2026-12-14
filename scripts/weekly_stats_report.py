@@ -8,6 +8,9 @@ the email is rendered by this script, so the output is the same every week.
 Contents:
   - week N (last full Monday-Sunday, Europe/Paris) vs week N-1:
     visits and page views per site, plus a total
+  - traffic sources of week N: visits by referrer host, grouped into
+    categories (direct, search, AI assistants, social, my sites, other sites),
+    plus the top referring sites
   - month by month (last MONTHS calendar months, current one month-to-date):
     visits and page views per site
 
@@ -18,6 +21,7 @@ Stdlib only. Usage:
   python3 weekly_stats_report.py            # fetch, render, send
   python3 weekly_stats_report.py --week-key # print the reported ISO week (e.g. 2026-W49), for dedup
   python3 weekly_stats_report.py --dry-run  # fetch and render to stdout, no email
+  python3 weekly_stats_report.py --dry-run --check # API status per site only, no figures (public Actions log)
 """
 import html
 import json
@@ -64,6 +68,59 @@ query($accountTag: string!, $siteTag: string!, $start: string!, $end: string!) {
 }
 """
 
+SOURCES_QUERY = """
+query($accountTag: string!, $siteTag: string!, $start: string!, $end: string!) {
+  viewer {
+    accounts(filter: {accountTag: $accountTag}) {
+      rumPageloadEventsAdaptiveGroups(
+        limit: 200
+        orderBy: [sum_visits_DESC]
+        filter: {siteTag: $siteTag, datetime_geq: $start, datetime_leq: $end}
+      ) {
+        sum { visits }
+        dimensions { refererHost }
+      }
+    }
+  }
+}
+"""
+
+# Traffic source categories, checked in this order. A domain matches the host
+# itself and its subdomains; "google.*" matches every Google country domain.
+SOURCE_CATEGORIES = [
+    ("Assistants IA", ["chatgpt.com", "chat.openai.com", "openai.com", "perplexity.ai", "claude.ai",
+                       "gemini.google.com", "copilot.microsoft.com", "mistral.ai", "chat.mistral.ai"]),
+    ("Recherche", ["google.*", "bing.com", "duckduckgo.com", "qwant.com", "ecosia.org", "yahoo.*",
+                   "search.brave.com", "yandex.*", "baidu.com", "startpage.com", "lilo.org", "ecosia.com"]),
+    ("Réseaux sociaux", ["facebook.com", "fb.com", "instagram.com", "linkedin.com", "lnkd.in", "t.co", "x.com",
+                         "twitter.com", "reddit.com", "youtube.com", "pinterest.*", "tiktok.com", "bsky.app",
+                         "threads.net", "whatsapp.com", "messenger.com", "mastodon.social", "snapchat.com"]),
+    ("Mes sites", [name.removeprefix("www.") for name, _ in SITES]
+                  + ["basic-map.com", "fournyl.com", "vraieforet.com", "yoanngrange.com", "simplekatorza.com"]),
+]
+DIRECT = "Direct"
+OTHER = "Autres sites"
+CATEGORY_ORDER = [DIRECT, "Recherche", "Assistants IA", "Réseaux sociaux", "Mes sites", OTHER]
+TOP_REFERRERS = 10
+
+
+def _domain_match(host, pattern):
+    if pattern.endswith(".*"):  # any TLD, e.g. google.fr, google.co.uk
+        labels = host.split(".")
+        base = pattern[:-2]
+        return any(labels[i] == base and i < len(labels) - 1 for i in range(len(labels)))
+    return host == pattern or host.endswith("." + pattern)
+
+
+def source_category(host):
+    host = (host or "").strip().lower().removeprefix("www.")
+    if not host:
+        return DIRECT
+    for name, patterns in SOURCE_CATEGORIES:
+        if any(_domain_match(host, pat) for pat in patterns):
+            return name
+    return OTHER
+
 
 # ---------------------------------------------------------------- periods
 
@@ -102,13 +159,13 @@ def week_key(today):
 
 # ---------------------------------------------------------------- Cloudflare
 
-def traffic(site_tag, start_d, end_d_excl, now_utc):
-    """(visits, pageviews) between two Paris dates; end exclusive, capped at now."""
+def cf_groups(query, site_tag, start_d, end_d_excl, now_utc):
+    """rumPageloadEventsAdaptiveGroups between two Paris dates; end exclusive, capped at now."""
     fmt = "%Y-%m-%dT%H:%M:%SZ"
     start = paris_midnight_utc(start_d)
     end = min(paris_midnight_utc(end_d_excl), now_utc) - timedelta(seconds=1)
     body = json.dumps({
-        "query": QUERY,
+        "query": query,
         "variables": {
             "accountTag": CF_ACCOUNT_ID,
             "siteTag": site_tag,
@@ -133,20 +190,40 @@ def traffic(site_tag, start_d, end_d_excl, now_utc):
     accounts = data["data"]["viewer"]["accounts"]
     if not accounts:
         raise RuntimeError("compte Cloudflare introuvable")
-    groups = accounts[0]["rumPageloadEventsAdaptiveGroups"]
+    return accounts[0]["rumPageloadEventsAdaptiveGroups"]
+
+
+def traffic(site_tag, start_d, end_d_excl, now_utc):
+    """(visits, pageviews) between two Paris dates."""
+    groups = cf_groups(QUERY, site_tag, start_d, end_d_excl, now_utc)
     if not groups:
         return 0, 0
     return (groups[0].get("sum") or {}).get("visits") or 0, groups[0]["count"]
 
 
-def safe_traffic(site_tag, start_d, end_d_excl, now_utc, errors, label):
+def sources(site_tag, start_d, end_d_excl, now_utc):
+    """{referrer host ('' = direct): visits} between two Paris dates."""
+    out = {}
+    for g in cf_groups(SOURCES_QUERY, site_tag, start_d, end_d_excl, now_utc):
+        visits = (g.get("sum") or {}).get("visits") or 0
+        if visits:
+            host = ((g.get("dimensions") or {}).get("refererHost") or "").strip().lower().removeprefix("www.")
+            out[host] = out.get(host, 0) + visits
+    return out
+
+
+def safe_call(fn, args, errors, label):
     try:
-        return traffic(site_tag, start_d, end_d_excl, now_utc)
+        return fn(*args)
     except urllib.error.HTTPError as e:
         errors.append(f"{label} : HTTP {e.code}")
     except Exception as e:  # network/schema/retention error: keep the rest of the report
         errors.append(f"{label} : {e}")
     return None
+
+
+def safe_traffic(site_tag, start_d, end_d_excl, now_utc, errors, label):
+    return safe_call(traffic, (site_tag, start_d, end_d_excl, now_utc), errors, label)
 
 
 def collect(today, now_utc):
@@ -158,6 +235,7 @@ def collect(today, now_utc):
         rows.append({
             "name": name,
             "week": safe_traffic(tag, *wn, now_utc, errors, f"{name} semaine N"),
+            "sources": safe_call(sources, (tag, *wn, now_utc), errors, f"{name} sources"),
             "prev": safe_traffic(tag, *wn1, now_utc, errors, f"{name} semaine N-1"),
             "months": [
                 safe_traffic(tag, m, next_month(m), now_utc, errors, f"{name} {m:%Y-%m}")
@@ -274,6 +352,48 @@ def render(data, today):
                     + "".join(td(fmt_n(t), bold=True, top_border=True) for t in totals) + "</tr>")
         return table(month_heads, body)
 
+    # Traffic sources of week N
+    site_names = [r["name"] for r in rows]
+    cat_by_site = {}
+    referrers = {}
+    for r in rows:
+        if r["sources"] is None:
+            continue
+        cats = {}
+        for host, v in r["sources"].items():
+            c = source_category(host)
+            cats[c] = cats.get(c, 0) + v
+            if c != DIRECT:
+                referrers[(host, c)] = referrers.get((host, c), 0) + v
+        cat_by_site[r["name"]] = cats
+    sources_html = ""
+    if cat_by_site:
+        def site_val(name, c):
+            return None if name not in cat_by_site else cat_by_site[name].get(c, 0)
+        grand = sum(sum(c.values()) for c in cat_by_site.values())
+        short = [n.removeprefix("www.").rsplit(".", 1)[0] for n in site_names]
+        src_rows = []
+        for c in CATEGORY_ORDER:
+            tot = sum_of(site_val(n, c) for n in site_names)
+            if not tot:
+                continue
+            share = f"{round(100 * tot / grand)} %" if grand else "—"
+            src_rows.append("<tr>" + td(c, "left") + "".join(td(fmt_n(site_val(n, c))) for n in site_names)
+                            + td(fmt_n(tot), bold=True) + td(share, color=MUTED) + "</tr>")
+        src_table = table([th("Source", "left")] + [th(html.escape(s)) for s in short] + [th("Total"), th("Part")],
+                          src_rows)
+        top = sorted(referrers.items(), key=lambda kv: -kv[1])[:TOP_REFERRERS]
+        top_html = ""
+        if top:
+            top_rows = ["<tr>" + td(html.escape(host), "left") + td(c, "left", color=MUTED) + td(fmt_n(v)) + "</tr>"
+                        for (host, c), v in top]
+            top_html = h2("Principaux sites référents") + table(
+                [th("Site", "left"), th("Catégorie", "left"), th("Visites")], top_rows)
+        sources_html = (h2(f"Sources des visites — semaine {iso}") + src_table + top_html
+                        + p("« Direct » : visite sans site d'origine connu (adresse tapée, favori, appli ou "
+                            "email qui ne transmet pas l'origine). « Mes sites » : liens entre tes propres sites.",
+                            12, MUTED))
+
     errors_html = ""
     if data["errors"]:
         items = "".join(f"<li>{html.escape(e)}</li>" for e in data["errors"])
@@ -286,6 +406,7 @@ def render(data, today):
           f"comparé à la semaine {wn1[0].isocalendar()[1]}. Source : Cloudflare Web Analytics."),
         h2(f"Semaine {iso}"),
         week_table,
+        sources_html,
         h2("Visites par mois"),
         month_table(0),
         h2("Pages vues par mois"),
@@ -357,8 +478,17 @@ def main():
     data = collect(today, now_utc)
     subject, page = render(data, today)
     if "--dry-run" in sys.argv:
-        print(subject)
-        print(page)
+        if "--check" in sys.argv:
+            # Status only, no figures and no referrers: the Actions log of this
+            # public repo is public.
+            for r in data["rows"]:
+                print(f"{r['name']}: trafic {'OK' if r['week'] is not None else 'ERREUR'}, "
+                      f"sources {'OK' if r['sources'] is not None else 'ERREUR'}")
+            for e in data["errors"]:
+                print(f"erreur: {e}")
+        else:
+            print(subject)
+            print(page)
         return
     if all(r["week"] is None for r in data["rows"]):
         subject = "Stats hebdo — ÉCHEC de la récupération Cloudflare"
