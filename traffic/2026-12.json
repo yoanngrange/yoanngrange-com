@@ -1,0 +1,31 @@
+{
+  "month": "2026-12",
+  "previous_month": "2026-11",
+  "generated_at": "2027-01-01T12:25:44Z",
+  "sites": {
+    "yoanngrange.com": {
+      "pageviews": 250,
+      "visits": 250,
+      "previous_pageviews": 110,
+      "previous_visits": 110
+    },
+    "vraieforet.com": {
+      "pageviews": 260,
+      "visits": 200,
+      "previous_pageviews": 110,
+      "previous_visits": 40
+    },
+    "simplekatorza.com": {
+      "pageviews": 100,
+      "visits": 40,
+      "previous_pageviews": 70,
+      "previous_visits": 70
+    },
+    "fournyl.com": {
+      "pageviews": 530,
+      "visits": 150,
+      "previous_pageviews": 2550,
+      "previous_visits": 390
+    }
+  }
+}
